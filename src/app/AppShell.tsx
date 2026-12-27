@@ -8,6 +8,7 @@ import { playbackController } from '@/features/player/PlaybackController'
 import { playbackStateMachine } from '@/features/player/PlaybackStateMachine'
 import { ttsBufferManager } from '@/features/player/TTSBufferManager'
 import { ttsManager } from '@/services/tts'
+import { shouldDeferPocketPreload } from '@/services/tts/preloadPolicy'
 import { settingsRepository } from '@/services/storage/settingsRepository'
 import { bookRepository } from '@/services/storage'
 import { getPopularBooks } from '@/services/gutendex'
@@ -145,6 +146,7 @@ export function AppShell() {
     }
 
     let cancelled = false
+    let monitorPreload = false
 
     const checkAndPreloadTTS = async () => {
       try {
@@ -152,6 +154,13 @@ export function AppShell() {
         if (cancelled) return
 
         const engine = settings.ttsEngine
+        // Settings reloads the page when switching Pocket. Do not undo the
+        // iOS deferred-init policy by auto-loading from AppShell on that reload.
+        if (shouldDeferPocketPreload(engine)) {
+          setTtsPreloadStatus('idle')
+          return
+        }
+        monitorPreload = true
         const capabilities = ttsManager.getEngineCapabilities(engine)
 
         // Only preload if engine requires initialization (Supertonic, Kokoro, Piper)
@@ -208,7 +217,7 @@ export function AppShell() {
     // Also poll briefly to catch loading started by onboarding
     // (onboarding starts preload after settings saved, before navigation completes)
     const pollInterval = setInterval(() => {
-      if (cancelled) return
+      if (cancelled || !monitorPreload) return
       if (ttsManager.getIsLoading() && ttsPreloadStatus !== 'loading') {
         setTtsPreloadStatus('loading')
         // Wait for completion

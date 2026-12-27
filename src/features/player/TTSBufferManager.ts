@@ -119,7 +119,7 @@ export class TTSBufferManager {
     usePlayerStore.getState().setBufferProgress(0)
     log.info('Buffer started', { bookId: ctx.bookId.slice(-20), engine: ctx.engine, voice: ctx.voiceId })
     // Note: runLoop will wait for setBufferTarget() before buffering anything useful
-    void this.runLoop()
+    void this.runLoop(this.abortController.signal)
   }
 
   stop(): void {
@@ -204,70 +204,58 @@ export class TTSBufferManager {
    * 2. Global text hash (textHash + voice + model) - for deduplication across positions
    */
   async getOrGenerateChunk(chunk: ChunkInfo, source: 'playback' | 'buffer' = 'playback'): Promise<GeneratedAudioResult> {
-    if (!this.ctx) {
-      throw new Error('TTSBufferManager not started')
-    }
+    const ctx = this.ctx
+    const signal = this.abortController.signal
+    if (!ctx) throw new Error('TTSBufferManager not started')
+    this.assertActive(signal)
 
     const pos = `s${chunk.sectionIndex}c${chunk.chunkIndex}`
-    const key = makeChunkKey(this.ctx, chunk)
+    const key = makeChunkKey(ctx, chunk)
+    const active = this.inFlight.get(key)
+    if (active) return active
 
-    // Check cache with fallback to global text-hash lookup
-    const { chunk: cached, source: cacheSource } = await audioChunkRepository.getWithFallback(
-      this.ctx.bookId,
-      chunk.sectionIndex,
-      chunk.chunkIndex,
-      this.ctx.voiceId,
-      cacheModelConfig(this.ctx),
-      chunk.textHash
-    )
-    
-    if (cached) {
-      this.knownCached.add(key)
-      const sourceLabel = cacheSource === 'textHash' ? 'GLOBAL_CACHE' : 'CACHE_HIT'
-      log.debug('Cache hit', { pos, source, cacheSource: sourceLabel, duration: cached.duration })
-      return {
-        requestId: `cached_${Date.now()}`,
-        blob: cached.audioBlob,
-        duration: cached.duration,
-        chunkIndex: chunk.chunkIndex,
-        text: chunk.text,
-      }
-    }
-
-    // Check if already generating
-    const existing = this.inFlight.get(key)
-    if (existing) {
-      log.debug('Waiting for in-flight generation', { pos, source })
-      return existing
-    }
-
-    // Generate using the appropriate engine via ttsManager
-    const genStart = Date.now()
-    log.debug('Starting generation', { pos, source, chars: chunk.text.length })
-    
-    const p = ttsManager.generateChunk(chunk.text, chunk.chunkIndex, this.ctx.voiceId)
-    this.inFlight.set(key, p)
-
-    try {
-      const audio = await p
-      const genMs = Date.now() - genStart
-      log.debug('Generation complete', { pos, source, genMs, duration: audio.duration })
-      
-      // Save to cache (position-specific, but also findable by textHash via index)
-      await audioChunkRepository.save(
-        this.ctx.bookId,
-        chunk.sectionIndex,
-        chunk.chunkIndex,
-        this.ctx.voiceId,
-        cacheModelConfig(this.ctx),
-        chunk.textHash,
-        audio.blob,
-        audio.duration
+    // Share the entire lookup/generation/write operation, not just inference.
+    // A book or voice switch must never let an old request use the new context.
+    const p = (async (): Promise<GeneratedAudioResult> => {
+      const { chunk: cached, source: cacheSource } = await audioChunkRepository.getWithFallback(
+        ctx.bookId, chunk.sectionIndex, chunk.chunkIndex, ctx.voiceId,
+        cacheModelConfig(ctx), chunk.textHash
       )
+      this.assertActive(signal)
+      if (cached) {
+        this.knownCached.add(key)
+        const sourceLabel = cacheSource === 'textHash' ? 'GLOBAL_CACHE' : 'CACHE_HIT'
+        log.debug('Cache hit', { pos, source, cacheSource: sourceLabel, duration: cached.duration })
+        return {
+          requestId: `cached_${Date.now()}`, blob: cached.audioBlob,
+          duration: cached.duration, chunkIndex: chunk.chunkIndex, text: chunk.text,
+        }
+      }
+
+      const genStart = Date.now()
+      log.debug('Starting generation', { pos, source, chars: chunk.text.length })
+      const audio = await ttsManager.generateChunk(chunk.text, chunk.chunkIndex, ctx.voiceId)
+      this.assertActive(signal)
+      log.debug('Generation complete', { pos, source, genMs: Date.now() - genStart, duration: audio.duration })
+      await audioChunkRepository.save(
+        ctx.bookId, chunk.sectionIndex, chunk.chunkIndex, ctx.voiceId,
+        cacheModelConfig(ctx), chunk.textHash, audio.blob, audio.duration
+      )
+      this.assertActive(signal)
       this.knownCached.add(key)
       return audio
-    } finally {
-      this.inFlight.delete(key)
+    })()
+    this.inFlight.set(key, p)
+    try { return await p }
+    finally {
+      // An older operation must not delete an identical key from a new session.
+      if (this.inFlight.get(key) === p) this.inFlight.delete(key)
+    }
+  }
+
+  private assertActive(signal: AbortSignal): void {
+    if (signal.aborted || signal !== this.abortController.signal || !this.ctx) {
+      throw new DOMException('Buffer context changed', 'AbortError')
     }
   }
 
@@ -277,14 +265,18 @@ export class TTSBufferManager {
         this.wakeResolve = resolve
       })
     }
-
-    await Promise.race([
-      this.wakePromise,
-      new Promise<void>((resolve) => setTimeout(resolve, ms)),
-    ])
-
-    this.wakeResolve = null
-    this.wakePromise = null
+    const wake = this.wakePromise
+    let timer: ReturnType<typeof setTimeout> | undefined
+    try {
+      await Promise.race([wake, new Promise<void>((resolve) => { timer = setTimeout(resolve, ms) })])
+    } finally {
+      clearTimeout(timer)
+      // A previous loop can wake after stop/start; do not clear the new loop's waiter.
+      if (this.wakePromise === wake) {
+        this.wakeResolve = null
+        this.wakePromise = null
+      }
+    }
   }
 
   private async getStoragePercentUsed(): Promise<{ usage?: number; quota?: number; percent?: number }> {
@@ -301,19 +293,23 @@ export class TTSBufferManager {
     }
   }
 
-  private async ensureSectionLoaded(sectionIndex: number): Promise<void> {
+  private async ensureSectionLoaded(sectionIndex: number, signal: AbortSignal): Promise<void> {
+    this.assertActive(signal)
     if (chunkManager.isSectionLoaded(sectionIndex)) return
     const section = this.ctx?.sections?.[sectionIndex]
     if (!section) return
-    await chunkManager.loadSection(sectionIndex, section.textContent)
+    await chunkManager.loadSection(sectionIndex, section.textContent, signal)
+    this.assertActive(signal)
   }
 
-  private async computeTargetChunks(): Promise<ChunkInfo[]> {
-    if (!this.ctx) return []
+  private async computeTargetChunks(signal: AbortSignal): Promise<ChunkInfo[]> {
+    this.assertActive(signal)
+    const ctx = this.ctx!
 
     // NOTE: We intentionally keep this tolerant to older stored settings.
     // (If a user has an older DB without bufferAheadMode, we fall back.)
     const settings = await settingsRepository.getAll()
+    this.assertActive(signal)
     const mode = (settings as { bufferAheadMode?: 'minutes' | 'chapter' | 'book' }).bufferAheadMode ?? 'minutes'
     const minutes = settings.bufferAheadMinutes
 
@@ -322,14 +318,14 @@ export class TTSBufferManager {
     const startChunk = this.targetChunk
 
     // Always ensure at least current section is loaded
-    await this.ensureSectionLoaded(startSection)
+    await this.ensureSectionLoaded(startSection, signal)
 
     const chunks: ChunkInfo[] = []
-    const allSections = this.ctx.sections
+    const allSections = ctx.sections
     if (allSections.length === 0) return []
 
     const pushFrom = async (sectionIndex: number, fromChunkIndex: number, limit?: number) => {
-      await this.ensureSectionLoaded(sectionIndex)
+      await this.ensureSectionLoaded(sectionIndex, signal)
       const count = chunkManager.getSectionChunkCount(sectionIndex)
       let added = 0
       for (let i = fromChunkIndex; i < count; i++) {
@@ -390,7 +386,7 @@ export class TTSBufferManager {
     // Walk forward until we hit the time target or end-of-book
     for (let s = startSection; s < allSections.length; s++) {
       const from = s === startSection ? startChunk : 0
-      await this.ensureSectionLoaded(s)
+      await this.ensureSectionLoaded(s, signal)
       const count = chunkManager.getSectionChunkCount(s)
       for (let i = from; i < count; i++) {
         const c = chunkManager.getChunk({ sectionIndex: s, chunkIndex: i })
@@ -418,12 +414,12 @@ export class TTSBufferManager {
     return chunks
   }
 
-  private async runLoop(): Promise<void> {
+  private async runLoop(signal: AbortSignal): Promise<void> {
     log.debug('Buffer loop started')
     let loopCount = 0
     
     try {
-      while (this.isRunning && this.ctx && !this.abortController.signal.aborted) {
+      while (this.isRunning && this.ctx && signal === this.abortController.signal && !signal.aborted) {
         try {
           loopCount++
           this.lastTickAt = Date.now()
@@ -440,6 +436,7 @@ export class TTSBufferManager {
           // Storage-aware backoff: if we're near quota, pause buffering to avoid blowing up storage.
           // (We keep playback working; it will still generate on-demand if needed.)
           const storage = await this.getStoragePercentUsed()
+          this.assertActive(signal)
           this.lastStorage = storage
           const percent = storage.percent
           // Conservative threshold; we can make this configurable later.
@@ -451,11 +448,9 @@ export class TTSBufferManager {
           }
           this.pausedDueToStorage = false
 
-          const target = await this.computeTargetChunks()
-          if (!this.ctx || this.abortController.signal.aborted) {
-            log.debug('Buffer loop aborted - context lost')
-            return
-          }
+          const target = await this.computeTargetChunks(signal)
+          this.assertActive(signal)
+          const ctx = this.ctx!
 
           // Find the first missing chunk without loading cached audio Blobs into
           // memory. The old section snapshot path could materialize hundreds of
@@ -464,21 +459,22 @@ export class TTSBufferManager {
           let cachedCount = 0
 
           for (const c of target) {
-            const key = makeChunkKey(this.ctx, c)
+            const key = makeChunkKey(ctx, c)
             if (this.knownCached.has(key)) {
               cachedCount++
               continue
             }
 
             const exists = await audioChunkRepository.existsWithFallback(
-              this.ctx.bookId,
+              ctx.bookId,
               c.sectionIndex,
               c.chunkIndex,
-              this.ctx.voiceId,
-              cacheModelConfig(this.ctx),
+              ctx.voiceId,
+              cacheModelConfig(ctx),
               c.textHash
             )
 
+            this.assertActive(signal)
             if (exists) {
               this.knownCached.add(key)
               cachedCount++
@@ -503,9 +499,12 @@ export class TTSBufferManager {
           
           // Generate sequentially (worker already queues inference)
           await this.getOrGenerateChunk(nextMissing, 'buffer')
+          this.assertActive(signal)
           this.lastBuffered = { sectionIndex: nextMissing.sectionIndex, chunkIndex: nextMissing.chunkIndex }
           this.lastError = null
-          void this.updateBufferIndicator()
+          void this.updateBufferIndicator(signal).catch((error) => {
+            if (!isAbortError(error)) log.warn('Buffer indicator update failed', error)
+          })
 
           // Pocket's smaller requests release less temporary audio/inference data,
           // so a 250 ms breather is still conservative while letting the queue
@@ -513,7 +512,7 @@ export class TTSBufferManager {
           const iOSBreather = isIOSDevice() ? (this.ctx?.engine === 'pocket' ? 250 : 40) : 0
           await this.waitForWakeOrTimeout(iOSBreather)
         } catch (e) {
-          if (isAbortError(e)) {
+          if (isAbortError(e) || signal.aborted || signal !== this.abortController.signal) {
             log.debug('Buffer loop aborted')
             return
           }
@@ -528,7 +527,7 @@ export class TTSBufferManager {
       // This ensures start() will properly restart the loop if called again.
       // Without this, if the loop exits due to AbortError (e.g., from cancelAll()),
       // isRunning stays true and start() returns early without restarting.
-      this.isRunning = false
+      if (signal === this.abortController.signal) this.isRunning = false
     }
   }
 
@@ -536,14 +535,15 @@ export class TTSBufferManager {
    * Update the UI indicator for how far ahead we have contiguous cached audio
    * from the current position within the current section.
    */
-  private async updateBufferIndicator(): Promise<void> {
-    if (!this.ctx) return
+  private async updateBufferIndicator(signal: AbortSignal): Promise<void> {
+    this.assertActive(signal)
+    const ctx = this.ctx!
 
     // Use explicit target position
     const sectionIndex = this.targetSection
     const startChunk = this.targetChunk
 
-    await this.ensureSectionLoaded(sectionIndex)
+    await this.ensureSectionLoaded(sectionIndex, signal)
     const total = chunkManager.getSectionChunkCount(sectionIndex)
     if (total <= 0) {
       usePlayerStore.getState().setBufferProgress(0)
@@ -555,17 +555,18 @@ export class TTSBufferManager {
       const chunk = chunkManager.getChunk({ sectionIndex, chunkIndex: i })
       if (!chunk) break
 
-      const key = makeChunkKey(this.ctx, chunk)
+      const key = makeChunkKey(ctx, chunk)
       let exists = this.knownCached.has(key)
       if (!exists) {
         exists = await audioChunkRepository.existsWithFallback(
-          this.ctx.bookId,
+          ctx.bookId,
           sectionIndex,
           i,
-          this.ctx.voiceId,
-          cacheModelConfig(this.ctx),
+          ctx.voiceId,
+          cacheModelConfig(ctx),
           chunk.textHash
         )
+        this.assertActive(signal)
         if (exists) this.knownCached.add(key)
       }
 
@@ -574,7 +575,9 @@ export class TTSBufferManager {
     }
 
     const bufferedPercent = Math.max(0, Math.min(100, ((lastContiguous + 1) / total) * 100))
-    usePlayerStore.getState().setBufferProgress(bufferedPercent)
+    if (sectionIndex === this.targetSection && startChunk === this.targetChunk) {
+      usePlayerStore.getState().setBufferProgress(bufferedPercent)
+    }
   }
 }
 

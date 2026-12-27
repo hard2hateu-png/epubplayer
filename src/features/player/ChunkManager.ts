@@ -65,19 +65,34 @@ const POCKET_MAX_CHARS = 220
 // ============================================================================
 
 export class ChunkManager {
-  private chunks: ChunkInfo[] = []
+  private chunks = new Map<number, ChunkInfo[]>()
+  private pendingLoads = new Map<number, { text: string; token: symbol; promise: Promise<ChunkInfo[]> }>()
   private sectionTexts: Map<number, string> = new Map()
 
   /**
    * Load text for a section and create chunks
    */
-  async loadSection(sectionIndex: number, text: string): Promise<ChunkInfo[]> {
-    // Store the raw text
-    this.sectionTexts.set(sectionIndex, text)
+  async loadSection(sectionIndex: number, text: string, signal?: AbortSignal): Promise<ChunkInfo[]> {
+    signal?.throwIfAborted()
+    const existing = this.pendingLoads.get(sectionIndex)
+    if (existing?.text === text) {
+      const chunks = await existing.promise
+      signal?.throwIfAborted()
+      return chunks
+    }
+    const token = Symbol('section-load')
+    const promise = this.buildSection(sectionIndex, text, token)
+    this.pendingLoads.set(sectionIndex, { text, token, promise })
+    try {
+      const chunks = await promise
+      signal?.throwIfAborted()
+      return chunks
+    } finally {
+      if (this.pendingLoads.get(sectionIndex)?.promise === promise) this.pendingLoads.delete(sectionIndex)
+    }
+  }
 
-    // Clear existing chunks for this section
-    this.chunks = this.chunks.filter((c) => c.sectionIndex !== sectionIndex)
-
+  private async buildSection(sectionIndex: number, text: string, token: symbol): Promise<ChunkInfo[]> {
     // Split into chunks using current settings. Pocket needs substantially
     // smaller requests on iPhone; other engines keep their existing chunk size.
     const settings = await settingsRepository.getAll()
@@ -111,8 +126,12 @@ export class ChunkManager {
       }))
     )
 
-    // Add to our chunks array
-    this.chunks.push(...newChunks)
+    if (this.pendingLoads.get(sectionIndex)?.token !== token) {
+      throw new DOMException('Section load replaced', 'AbortError')
+    }
+    // Publish text and chunks together only after the complete load.
+    this.chunks.set(sectionIndex, newChunks)
+    this.sectionTexts.set(sectionIndex, text)
 
     console.log(`[ChunkManager] Loaded ${newChunks.length} chunks for section ${sectionIndex}`)
 
@@ -123,23 +142,21 @@ export class ChunkManager {
    * Get chunk at specific position
    */
   getChunk(position: ChunkPosition): ChunkInfo | undefined {
-    return this.chunks.find(
-      (c) => c.sectionIndex === position.sectionIndex && c.chunkIndex === position.chunkIndex
-    )
+    return this.chunks.get(position.sectionIndex)?.[position.chunkIndex]
   }
 
   /**
    * Get all chunks for a section
    */
   getSectionChunks(sectionIndex: number): ChunkInfo[] {
-    return this.chunks.filter((c) => c.sectionIndex === sectionIndex)
+    return this.chunks.get(sectionIndex)?.slice() ?? []
   }
 
   /**
    * Get chunk count for a section
    */
   getSectionChunkCount(sectionIndex: number): number {
-    return this.chunks.filter((c) => c.sectionIndex === sectionIndex).length
+    return this.chunks.get(sectionIndex)?.length ?? 0
   }
 
   /**
@@ -258,13 +275,15 @@ export class ChunkManager {
 
   /** Clear all chunks */
   clear(): void {
-    this.chunks = []
+    this.chunks.clear()
+    this.pendingLoads.clear()
     this.sectionTexts.clear()
   }
 
   /** Clear chunks for a specific section */
   clearSection(sectionIndex: number): void {
-    this.chunks = this.chunks.filter((c) => c.sectionIndex !== sectionIndex)
+    this.chunks.delete(sectionIndex)
+    this.pendingLoads.delete(sectionIndex)
     this.sectionTexts.delete(sectionIndex)
   }
 

@@ -25,6 +25,7 @@ import { ttsManager, type TTSEngine } from '@/services/tts'
 import { settingsRepository } from '@/services/storage/settingsRepository'
 import { enrichSectionsWithPageMarkers, EPUB_PAGE_MAP_VERSION } from '@/services/epub/parser'
 import { ttsBufferManager } from './TTSBufferManager'
+import { shouldDeferPocketPreload } from '@/services/tts/preloadPolicy'
 import { mediaSessionManager } from './MediaSessionManager'
 import { audioSessionService } from '@/services/audio/audioSessionService'
 import { wakeLockService } from '@/services/audio/wakeLockService'
@@ -231,11 +232,7 @@ class PlaybackController {
       if (capabilities.generatesBlobs) {
         // Start TTS initialization immediately (non-blocking)
         // The buffer manager will wait for it to be ready before generating
-        const deferPocketOnIOS =
-          this.currentEngine === 'pocket' &&
-          typeof navigator !== 'undefined' &&
-          (/iPad|iPhone|iPod/.test(navigator.userAgent || '') ||
-            (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1))
+        const deferPocketOnIOS = shouldDeferPocketPreload(this.currentEngine)
 
         if (!deferPocketOnIOS && capabilities.requiresInit && !ttsManager.getIsReady() && !ttsManager.getIsLoading()) {
           log.debug('Pre-initializing TTS engine')
@@ -751,7 +748,7 @@ class PlaybackController {
     const capabilities = ttsManager.getEngineCapabilities(newEngine)
     if (capabilities.generatesBlobs && bookId) {
       // Pre-initialize the TTS engine
-      if (capabilities.requiresInit && !ttsManager.getIsReady() && !ttsManager.getIsLoading()) {
+      if (!shouldDeferPocketPreload(newEngine) && capabilities.requiresInit && !ttsManager.getIsReady() && !ttsManager.getIsLoading()) {
         log.debug('Pre-initializing new TTS engine')
         ttsManager.initialize().catch((err) => {
           log.error('TTS pre-initialization failed after settings change', err)
