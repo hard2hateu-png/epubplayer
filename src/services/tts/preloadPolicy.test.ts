@@ -3,6 +3,7 @@ import { shouldDeferPocketPreload } from './preloadPolicy'
 
 describe('Pocket preload policy', () => {
   it('defers Pocket until explicit Play on iPhone and desktop-identified iPad', () => {
+    expect(shouldDeferPocketPreload('pocket18', { userAgent: 'iPhone', platform: 'iPhone', maxTouchPoints: 5 })).toBe(true)
     expect(shouldDeferPocketPreload('pocket', { userAgent: 'iPhone', platform: 'iPhone', maxTouchPoints: 5 })).toBe(true)
     expect(shouldDeferPocketPreload('pocket', { userAgent: 'Mac OS X', platform: 'MacIntel', maxTouchPoints: 5 })).toBe(true)
   })

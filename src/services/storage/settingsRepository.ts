@@ -89,6 +89,7 @@ const SUPPORTED_TTS_ENGINES = new Set<TTSEngine>([
   'sherpa',
   'kitten',
   'pocket',
+  'pocket18',
 ])
 
 function normalizeStoredTTSEngine(value: unknown): TTSEngine {

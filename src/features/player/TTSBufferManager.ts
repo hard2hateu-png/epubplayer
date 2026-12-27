@@ -65,7 +65,7 @@ const IOS_MAX_BUFFER_CHUNKS = 12
 const IOS_POCKET_MAX_BUFFER_CHUNKS = 4
 
 function getIOSBufferLimit(engine?: TTSEngine): number {
-  return engine === 'pocket' ? IOS_POCKET_MAX_BUFFER_CHUNKS : IOS_MAX_BUFFER_CHUNKS
+  return engine === 'pocket18' ? 6 : engine === 'pocket' ? IOS_POCKET_MAX_BUFFER_CHUNKS : IOS_MAX_BUFFER_CHUNKS
 }
 
 export class TTSBufferManager {
@@ -509,12 +509,17 @@ export class TTSBufferManager {
           // Pocket's smaller requests release less temporary audio/inference data,
           // so a 250 ms breather is still conservative while letting the queue
           // refill materially faster than the old 500 ms pause after every chunk.
-          const iOSBreather = isIOSDevice() ? (this.ctx?.engine === 'pocket' ? 250 : 40) : 0
+          const iOSBreather = isIOSDevice() ? (this.ctx?.engine === 'pocket' ? 250 : this.ctx?.engine === 'pocket18' ? 100 : 40) : 0
           await this.waitForWakeOrTimeout(iOSBreather)
         } catch (e) {
-          if (isAbortError(e) || signal.aborted || signal !== this.abortController.signal) {
+          if (signal.aborted || signal !== this.abortController.signal) {
             log.debug('Buffer loop aborted')
             return
+          }
+          if (isAbortError(e)) {
+            // Seeking cancels an utterance, not the active book's buffering session.
+            await this.waitForWakeOrTimeout(100)
+            continue
           }
           this.lastError = e instanceof Error ? e.message : String(e)
           log.error('Buffer loop error', { error: this.lastError })

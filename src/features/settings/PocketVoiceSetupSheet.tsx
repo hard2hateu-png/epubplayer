@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react'
 import { pocketService, ttsManager } from '@/services/tts'
+import { pocket18Service, getPocket18VoiceId, clearPocket18Embedding } from '@/services/tts/pocket18Service'
 import { settingsRepository } from '@/services/storage/settingsRepository'
 import { useFocusTrap } from '@/ui/accessibility'
 
@@ -7,10 +8,12 @@ export function PocketVoiceSetupSheet({
   isOpen,
   onClose,
   onInstalledChange,
+  engine = 'pocket',
 }: {
   isOpen: boolean
   onClose: () => void
   onInstalledChange?: (installed: boolean) => void
+  engine?: 'pocket' | 'pocket18'
 }) {
   const [installed, setInstalled] = useState(false)
   const [active, setActive] = useState(false)
@@ -35,10 +38,10 @@ export function PocketVoiceSetupSheet({
       pocketService.hasLeoVoiceSample(),
       settingsRepository.get('ttsEngine'),
     ])
-      .then(([hasReference, engine]) => {
+      .then(([hasReference, selectedEngine]) => {
         if (cancelled) return
         setInstalled(hasReference)
-        setActive(engine === 'pocket')
+        setActive(hasReference && selectedEngine === engine)
         onInstalledChange?.(hasReference)
       })
       .catch(() => {
@@ -54,7 +57,7 @@ export function PocketVoiceSetupSheet({
     return () => {
       cancelled = true
     }
-  }, [isOpen, onInstalledChange])
+  }, [isOpen, onInstalledChange, engine])
 
   if (!isOpen) return null
 
@@ -68,8 +71,8 @@ export function PocketVoiceSetupSheet({
 
     // Pocket has one custom voice. Keep its engine + cache identity in sync so
     // Settings, playback, and generated-audio caching all agree that Leo is active.
-    await settingsRepository.set('voiceId', 'pocket:leo')
-    await settingsRepository.set('ttsEngine', 'pocket')
+    await settingsRepository.set('voiceId', engine === 'pocket18' ? await getPocket18VoiceId() : 'pocket:leo')
+    await settingsRepository.set('ttsEngine', engine)
     setActive(true)
     ttsManager.destroy()
 
@@ -97,14 +100,21 @@ export function PocketVoiceSetupSheet({
     setError(null)
 
     try {
+      pocket18Service.destroy()
       await pocketService.installLeoVoiceSample(file)
+      await clearPocket18Embedding()
       setInstalled(true)
       onInstalledChange?.(true)
       setMessage(
         'Preparing Leo. First setup can take a while.'
       )
-      await pocketService.initialize()
-      setMessage('Leo is ready.')
+      if (engine === 'pocket') {
+        await pocketService.initialize()
+        setMessage('Leo is ready.')
+      } else {
+        // The new model prepares only when the user first presses Play.
+        setMessage('Reference saved. Press Play to prepare Pocket 18M.')
+      }
       await activateLeo()
     } catch (err) {
       setError(
@@ -122,12 +132,14 @@ export function PocketVoiceSetupSheet({
     setError(null)
 
     try {
+      pocket18Service.destroy()
       await pocketService.removeLeoVoiceSample()
+      await clearPocket18Embedding()
       setInstalled(false)
       onInstalledChange?.(false)
 
       // Never leave the app pointing at Pocket when its only voice was removed.
-      if (active) {
+      if (['pocket', 'pocket18'].includes(await settingsRepository.get('ttsEngine'))) {
         await settingsRepository.set('supertonicVoice', 'F1')
         await settingsRepository.set('ttsEngine', 'supertonic')
         ttsManager.destroy()
@@ -175,7 +187,7 @@ export function PocketVoiceSetupSheet({
               Leo Voice
             </h3>
             <p className="mt-1 text-sm text-text-muted">
-              Pocket TTS on this device.
+              {engine === 'pocket18' ? 'Pocket 18M on this device.' : 'Pocket TTS on this device.'}
             </p>
           </div>
           <button
@@ -203,7 +215,7 @@ export function PocketVoiceSetupSheet({
               </span>
             </div>
             <p className="mt-2 text-xs leading-relaxed text-text-muted">
-              Uses your saved Leo reference on this device.
+              Both Pocket engines share your private Leo recording; each prepares its own voice data.
             </p>
           </div>
 
@@ -222,7 +234,7 @@ export function PocketVoiceSetupSheet({
             <div className="rounded-xl bg-accent/10 px-4 py-3">
               <p className="text-sm font-medium text-text-primary">Leo is active</p>
               <p className="mt-1 text-xs leading-relaxed text-text-muted">
-                Pocket TTS is selected.
+                {engine === 'pocket18' ? 'Pocket 18M is selected.' : 'Pocket TTS is selected.'}
               </p>
             </div>
           )}

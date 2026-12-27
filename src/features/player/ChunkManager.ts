@@ -96,7 +96,7 @@ export class ChunkManager {
     // Split into chunks using current settings. Pocket needs substantially
     // smaller requests on iPhone; other engines keep their existing chunk size.
     const settings = await settingsRepository.getAll()
-    const isPocket = settings.ttsEngine === 'pocket'
+    const isPocket = settings.ttsEngine === 'pocket' || settings.ttsEngine === 'pocket18'
     const pocketLimit = isIOSDevice() ? POCKET_IOS_MAX_CHARS : POCKET_MAX_CHARS
     const maxChunkChars = isPocket
       ? Math.min(settings.maxChunkChars, pocketLimit)
