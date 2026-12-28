@@ -7,7 +7,7 @@
 
 import { hashText } from '@/services/storage'
 import { settingsRepository } from '@/services/storage/settingsRepository'
-import { splitTextIntoChunks } from '@/services/tts/textChunking'
+import { splitTextIntoChunks, splitPocket18Text } from '@/services/tts/textChunking'
 import { usePlayerStore } from './playerStore'
 
 // ============================================================================
@@ -60,6 +60,18 @@ function isIOSDevice(): boolean {
 const POCKET_IOS_MAX_CHARS = 150
 const POCKET_MAX_CHARS = 220
 
+/** Map a saved pre-cadence-changes Pocket 18M chunk to the start of the old text. */
+export function legacyPocket18Offset(text: string, index: number, configuredLimit: number): number {
+  const chunks = splitTextIntoChunks(text, Math.min(configuredLimit, isIOSDevice() ? POCKET_IOS_MAX_CHARS : POCKET_MAX_CHARS), { splitLongSentences: true })
+  let offset = 0
+  for (let i = 0; i <= Math.min(index, chunks.length - 1); i++) {
+    const start = text.indexOf(chunks[i], offset)
+    if (start >= 0) offset = start
+    if (i < index && i < chunks.length - 1) offset += chunks[i].length
+  }
+  return offset
+}
+
 // ============================================================================
 // Chunk Manager
 // ============================================================================
@@ -96,14 +108,14 @@ export class ChunkManager {
     // Split into chunks using current settings. Pocket needs substantially
     // smaller requests on iPhone; other engines keep their existing chunk size.
     const settings = await settingsRepository.getAll()
-    const isPocket = settings.ttsEngine === 'pocket' || settings.ttsEngine === 'pocket18'
+    const isPocket = settings.ttsEngine === 'pocket'
     const pocketLimit = isIOSDevice() ? POCKET_IOS_MAX_CHARS : POCKET_MAX_CHARS
     const maxChunkChars = isPocket
       ? Math.min(settings.maxChunkChars, pocketLimit)
       : settings.maxChunkChars
-    const textChunks = splitTextIntoChunks(text, maxChunkChars, {
-      splitLongSentences: isPocket,
-    })
+    const textChunks = settings.ttsEngine === 'pocket18'
+      ? splitPocket18Text(text, settings.maxChunkChars)
+      : splitTextIntoChunks(text, maxChunkChars, { splitLongSentences: isPocket })
 
     // Record where each unchanged chunk begins in the normalized section text.
     // This is UI metadata only; the text passed to TTS is byte-for-byte the same.

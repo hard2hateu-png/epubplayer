@@ -11,6 +11,8 @@ export interface ChunkingOptions {
    * natural speaking boundary instead of being allowed to grow without bound.
    */
   splitLongSentences?: boolean
+  /** Use dialogue-aware sentence segmentation for the higher-context Pocket 18M. */
+  literaryBoundaries?: boolean
 }
 
 const CONJUNCTION_BREAKS = new Set([
@@ -35,7 +37,7 @@ function scoreSplitBoundary(text: string, cut: number, limit: number): number {
 
   // Closing quotes/brackets belong to the punctuation before them when judging
   // whether this is a natural pause: question?" is still a question boundary.
-  const leftWithoutClosers = left.replace(/["'”’\)\]]+$/, '')
+  const leftWithoutClosers = left.replace(/["'”’)\]]+$/, '')
   const last = leftWithoutClosers.at(-1) ?? ''
   let score = 35
 
@@ -145,7 +147,7 @@ export function splitTextIntoChunks(
     .trim()
   if (!normalized) return []
 
-  const sentences = splitIntoSentences(normalized)
+  const sentences = options.literaryBoundaries ? splitLiterarySentences(normalized) : splitIntoSentences(normalized)
   if (sentences.length === 0) return []
 
   const chunks: string[] = []
@@ -238,4 +240,30 @@ function splitIntoSentences(text: string): string[] {
   }
 
   return sentences
+}
+
+/** Preserve quoted sentences with their dialogue tags and common honorifics. */
+function splitLiterarySentences(text: string): string[] {
+  if (typeof Intl.Segmenter !== 'function') return splitIntoSentences(text)
+  const parts = Array.from(new Intl.Segmenter('en', { granularity: 'sentence' }).segment(text), item => item.segment.trim()).filter(Boolean)
+  const result: string[] = []
+  for (const part of parts) {
+    const previous = result.at(-1)
+    // Intl segments at titles and at the question mark within a quoted line.
+    // Both normally belong with what follows, rather than a new audio prompt.
+    if (previous && (
+      /\b(?:Mr|Mrs|Ms|Dr|Prof|Sr|Jr|St|Capt|Rev|Gen|Lt|Col)\.$/i.test(previous)
+      || (/[.!?…]["”’]$/.test(previous) && DIALOGUE_TAG.test(part))
+    )) result[result.length - 1] += ' ' + part
+    else result.push(part)
+  }
+  return result
+}
+
+export const POCKET18_CHUNK_CHARS = 260
+export const POCKET18_CHUNKING_VERSION = 'pocket18-literary-v2'
+export function splitPocket18Text(text: string, maxChars = POCKET18_CHUNK_CHARS): string[] {
+  return splitTextIntoChunks(text, Math.min(maxChars, POCKET18_CHUNK_CHARS), {
+    splitLongSentences: true, literaryBoundaries: true,
+  })
 }

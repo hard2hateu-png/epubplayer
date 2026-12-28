@@ -31,9 +31,10 @@ type BufferContext = {
 
 type ChunkKey = string
 const POCKET_AUDIO_CACHE_VERSION = 'pocket-leo-v4-12s'
+const POCKET18_AUDIO_CACHE_VERSION = 'pocket18-literary-v2'
 
 function cacheModelConfig(ctx: BufferContext): string {
-  return ctx.engine === 'pocket' ? `${ctx.modelConfig}:${POCKET_AUDIO_CACHE_VERSION}` : ctx.modelConfig
+  return ctx.engine === 'pocket' ? `${ctx.modelConfig}:${POCKET_AUDIO_CACHE_VERSION}` : ctx.engine === 'pocket18' ? `${ctx.modelConfig}:${POCKET18_AUDIO_CACHE_VERSION}` : ctx.modelConfig
 }
 
 function makeChunkKey(ctx: BufferContext, chunk: ChunkInfo): ChunkKey {
@@ -65,7 +66,7 @@ const IOS_MAX_BUFFER_CHUNKS = 12
 const IOS_POCKET_MAX_BUFFER_CHUNKS = 4
 
 function getIOSBufferLimit(engine?: TTSEngine): number {
-  return engine === 'pocket18' ? 6 : engine === 'pocket' ? IOS_POCKET_MAX_BUFFER_CHUNKS : IOS_MAX_BUFFER_CHUNKS
+  return engine === 'pocket18' ? 4 : engine === 'pocket' ? IOS_POCKET_MAX_BUFFER_CHUNKS : IOS_MAX_BUFFER_CHUNKS
 }
 
 export class TTSBufferManager {

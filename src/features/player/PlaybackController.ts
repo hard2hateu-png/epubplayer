@@ -11,7 +11,7 @@
 
 import { createLogger } from '@/services/logging'
 import { playbackStateMachine, type PlaybackState } from './PlaybackStateMachine'
-import { chunkManager, type ChunkInfo } from './ChunkManager'
+import { chunkManager, legacyPocket18Offset, type ChunkInfo } from './ChunkManager'
 import { BrowserTTSBackend, AudioBlobBackend, type AudioBackend } from './audioBackends'
 import { usePlayerStore, type Book } from './playerStore'
 import {
@@ -25,6 +25,7 @@ import { ttsManager, type TTSEngine } from '@/services/tts'
 import { settingsRepository } from '@/services/storage/settingsRepository'
 import { enrichSectionsWithPageMarkers, EPUB_PAGE_MAP_VERSION } from '@/services/epub/parser'
 import { ttsBufferManager } from './TTSBufferManager'
+import { POCKET18_CHUNKING_VERSION } from '@/services/tts/textChunking'
 import { shouldDeferPocketPreload } from '@/services/tts/preloadPolicy'
 import { mediaSessionManager } from './MediaSessionManager'
 import { audioSessionService } from '@/services/audio/audioSessionService'
@@ -225,6 +226,28 @@ class PlaybackController {
       // Load chunks for current section
       const state = playbackStateMachine.getState()
       await this.loadSectionChunks(state.sectionIndex)
+
+      // Chunk layout changed only for Pocket 18M. Keep the reader near the
+      // same words, not the old numerical chunk index (which can skip pages).
+      if (savedState && (this.currentEngine === 'pocket18' || savedState.voiceId.startsWith('pocket18-oct26:leo:'))) {
+        const section = this.sections[state.sectionIndex]
+        const chunks = chunkManager.getSectionChunks(state.sectionIndex)
+        const savedPocket18 = savedState.voiceId.startsWith('pocket18-oct26:leo:')
+        const legacy = savedPocket18 && savedState.chunkingVersion !== POCKET18_CHUNKING_VERSION
+        const layoutChanged = legacy || (this.currentEngine === 'pocket18') !== savedPocket18
+        if (section && chunks.length && layoutChanged) {
+          const offset = savedState.chunkStartOffset ?? (
+            (savedPocket18 || savedState.voiceId === 'pocket:leo')
+              ? legacyPocket18Offset(section.textContent, savedState.chunkIndex, settings.maxChunkChars)
+              : undefined
+          )
+          const index = offset === undefined
+            ? Math.min(savedState.chunkIndex, chunks.length - 1)
+            : chunks.reduce((last, chunk, i) => chunk.startOffset <= offset ? i : last, 0)
+          playbackStateMachine.setState({ chunkIndex: index })
+          this.pendingSeekTime = 0
+        }
+      }
 
       // For engines that pre-generate audio blobs: initialize TTS engine EARLY
       // This eliminates the lag when user first presses play
@@ -1312,11 +1335,14 @@ class PlaybackController {
 
     try {
       // Note: speed is NOT saved per-book anymore - it's a global setting
+      const chunk = chunkManager.getChunk({ sectionIndex: state.sectionIndex, chunkIndex: state.chunkIndex })
       await playbackRepository.save({
         bookId,
         sectionIndex: state.sectionIndex,
         chunkIndex: state.chunkIndex,
         timeInChunk,
+        chunkStartOffset: chunk?.startOffset,
+        chunkingVersion: this.currentEngine === 'pocket18' ? POCKET18_CHUNKING_VERSION : undefined,
         speed: store.speed, // Still included for DB schema compatibility
         voiceId: this.voiceId,
         modelConfig: this.modelConfig,

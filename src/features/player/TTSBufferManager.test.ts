@@ -95,3 +95,19 @@ describe('TTS buffer context isolation', () => {
     expect(mocks.generate).toHaveBeenCalledTimes(2)
   })
 })
+
+describe('Pocket 18M updated audio cache', () => {
+  it('does not reuse old cadence WAVs', async () => {
+    vi.resetAllMocks()
+    mocks.get.mockResolvedValue({chunk:undefined})
+    mocks.generate.mockResolvedValue(audio)
+    mocks.save.mockResolvedValue(undefined)
+    const manager = new TTSBufferManager()
+    manager.start({ ...context('new'), engine: 'pocket18', voiceId: 'pocket18-oct26:leo:hash' })
+    try {
+      await manager.getOrGenerateChunk(chunk)
+      expect(mocks.get).toHaveBeenCalledWith('new', 0, 0, 'pocket18-oct26:leo:hash', 'q8:pocket18-literary-v2', 'hash')
+      expect(mocks.save).toHaveBeenCalledWith('new', 0, 0, 'pocket18-oct26:leo:hash', 'q8:pocket18-literary-v2', 'hash', audio.blob, 1)
+    } finally { manager.stop() }
+  })
+})

@@ -45,3 +45,17 @@ describe('ChunkManager', () => {
     expect(manager.getChunk({ sectionIndex: 1, chunkIndex: 0 })?.text).toBe('Second chapter.')
   })
 })
+
+describe('Pocket 18M cadence layout', () => {
+  it('uses a longer complete sentence in the new engine without changing original Pocket', async () => {
+    const text = '“I was going to say something last night, but then you told me you were leaving in the morning, and I thought perhaps I had misunderstood everything we had been talking about,” she said.'
+    mocks.hash.mockImplementation(async (text: string) => text)
+    mocks.settings.mockResolvedValue({ ttsEngine: 'pocket18', maxChunkChars: 300 })
+    const manager = new ChunkManager()
+    const result = await manager.loadSection(0, text)
+    expect(result.map(c => c.text)).toEqual([text])
+    manager.clear()
+    mocks.settings.mockResolvedValue({ ttsEngine: 'pocket', maxChunkChars: 150 })
+    expect((await manager.loadSection(0, text)).length).toBeGreaterThan(1)
+  })
+})

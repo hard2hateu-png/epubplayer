@@ -5,10 +5,11 @@
  * except via same-device postMessage. Only public assets are fetched. */
 import { SentencePieceTokenizer } from 'https://cdn.jsdelivr.net/gh/vlapky/pocket-tts-js@7d7a27423b0845eb0425c81a8aa5ed3f3d973eef/src/tokenizer.js'
 import { parseNpyFloat32 } from 'https://cdn.jsdelivr.net/gh/vlapky/pocket-tts-js@7d7a27423b0845eb0425c81a8aa5ed3f3d973eef/src/binary.js'
+import { promptParts } from './prosody.mjs'
 import * as ort from 'https://cdn.jsdelivr.net/npm/onnxruntime-web@1.20.0/dist/ort.min.mjs'
 
 const BASE = 'https://huggingface.co/maxime/pocket-tts-18m-onnx/resolve/9b874ef8e0be4a95a352a0fe0455e064e75404e0/english_18m_refl_2026-10/'
-const RATE = 24000, MAX_TOKENS = 50, MAX_FRAMES = 250
+const RATE = 24000, MAX_FRAMES = 320
 ort.env.wasm.wasmPaths = 'https://cdn.jsdelivr.net/npm/onnxruntime-web@1.20.0/dist/'
 ort.env.wasm.numThreads = 1
 ort.env.wasm.proxy = false
@@ -96,26 +97,6 @@ async function voiceState(capacity) {
   }
   return copyState(snapshot)
 }
-function promptParts(text) {
-  const normalized = text.trim().replace(/[—–]/g, ', ').replace(/[‘’]/g, "'").replace(/\s+/g, ' ')
-  if (!normalized) throw Error('No text to narrate')
-  const input = /[.!?]$/.test(normalized) ? normalized : normalized + '.'
-  const ids = tokenizer.encodeIds(input)
-  if (ids.length <= MAX_TOKENS) return [{ text: input, ids }]
-  const result = []; let current = ''
-  for (const word of input.split(' ')) {
-    const next = current ? `${current} ${word}` : word
-    if (tokenizer.encodeIds(next).length <= MAX_TOKENS) { current = next; continue }
-    if (current) result.push({ text: current, ids: tokenizer.encodeIds(current) })
-    const wordIds = tokenizer.encodeIds(word)
-    if (wordIds.length > MAX_TOKENS) {
-      for (let i = 0; i < wordIds.length; i += MAX_TOKENS) result.push({ text: word, ids: wordIds.slice(i, i + MAX_TOKENS) })
-      current = ''
-    } else current = word
-  }
-  if (current) result.push({ text: current, ids: tokenizer.encodeIds(current) })
-  return result
-}
 function wav(parts, total) {
   const ab = new ArrayBuffer(44 + 2 * total), v = new DataView(ab), s = (i, t) => { for (const c of t) v.setUint8(i++, c.charCodeAt(0)) }
   s(0, 'RIFF'); v.setUint32(4, 36 + total * 2, true); s(8, 'WAVE'); s(12, 'fmt '); v.setUint32(16, 16, true); v.setUint16(20, 1, true); v.setUint16(22, 1, true); v.setUint32(24, RATE, true); v.setUint32(28, RATE * 2, true); v.setUint16(32, 2, true); v.setUint16(34, 16, true); s(36, 'data'); v.setUint32(40, total * 2, true)
@@ -126,7 +107,7 @@ async function speak(text) {
   if (!voice || !sessions.mimi_decoder) throw Error('Pocket 18M is not initialized')
   const start = performance.now(), parts = []
   let total = 0, first = 0
-  const prompts = promptParts(text)
+  const prompts = promptParts(text, input => tokenizer.encodeIds(input))
   for (const { text: part, ids } of prompts) {
     check()
     const maxFrames = Math.min(MAX_FRAMES, Math.ceil((ids.length / 3 + 2) * 12.5))

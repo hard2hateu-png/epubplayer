@@ -1,6 +1,6 @@
 import { createLogger } from '@/services/logging'
 import { pocketService } from './pocketService'
-import { splitTextIntoChunks } from './textChunking'
+import { splitPocket18Text } from './textChunking'
 import type { GeneratedAudioResult } from './types'
 
 const log = createLogger('tts')
@@ -8,7 +8,6 @@ const CACHE = 'epub-player-pocket18-private-v1'
 const EMBEDDING_PATH = '/__epubplayer/pocket18/oct26-18m-embedding'
 const VOICE_PREFIX = 'pocket18-oct26:leo:'
 const SAMPLE_RATE = 24000
-const CHUNK_LIMIT = 150
 const MAX_EMBEDDING_FLOATS = 512 * 160
 
 /** The reference hash makes audio from a replacement voice distinct without uploading anything. */
@@ -177,7 +176,7 @@ class Pocket18Service {
     this.tail = promise.then(() => undefined, () => undefined)
     return promise
   }
-  splitIntoChunks(text: string) { return splitTextIntoChunks(text, CHUNK_LIMIT, { splitLongSentences: true }) }
+  splitIntoChunks(text: string) { return splitPocket18Text(text) }
   cancelAll() { this.epoch++; this.worker?.postMessage({ type: 'cancel' }) }
   destroy() { this.reset(abortError()) }
   private failWorker(error: Error) { this.reset(error); this.errorCallback?.(error.message); log.error('Pocket 18M worker failed', error) }
