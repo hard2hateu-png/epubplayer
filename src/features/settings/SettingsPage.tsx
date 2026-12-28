@@ -6,6 +6,7 @@ import { useStorageStats } from './useStorageStats'
 import { PocketVoiceSetupSheet } from './PocketVoiceSetupSheet'
 import { settingsRepository, DEFAULT_SETTINGS, type SettingKey } from '@/services/storage/settingsRepository'
 import { ttsManager, pocketService, type TTSEngine } from '@/services/tts'
+import { getPocket18VoiceId } from '@/services/tts/pocket18Service'
 import { PIPER_MODELS } from '@/services/tts/piperService'
 import { SUPERTONIC_VOICES } from '@/services/tts/supertonicService'
 import { SHERPA_VOICES } from '@/services/tts/sherpaService'
@@ -33,6 +34,7 @@ function getTTSEngines() {
   return [
     { id: 'browser' as TTSEngine, name: t`Browser (Instant)`, description: t`Uses your device's built-in voices. Fast and reliable.` },
     { id: 'supertonic' as TTSEngine, name: t`Supertonic (Recommended)`, description: t`AI voice with great quality and speed. Works on most devices. ~260MB download.` },
+    { id: 'pocket18' as TTSEngine, name: 'Pocket 18M — Leo', description: 'Faster October model. Local voice cloning; original Pocket is still available.' },
     { id: 'pocket' as TTSEngine, name: t`Pocket TTS`, description: t`Custom on-device voice.` },
     { id: 'sherpa' as TTSEngine, name: t`Sherpa (Multi-Speaker)`, description: t`Neural TTS with 900+ voices. Proper phonemization. ~100MB download.` },
     { id: 'kokoro' as TTSEngine, name: t`Kokoro (Premium)`, description: t`Highest quality AI voice. Requires powerful GPU for smooth playback.` },
@@ -204,7 +206,7 @@ export function SettingsPage() {
   }
 
   const getVoiceName = (id: string) => {
-    if (settings.ttsEngine === 'pocket') {
+    if (settings.ttsEngine === 'pocket' || settings.ttsEngine === 'pocket18') {
       return 'Leo'
     }
     if (settings.ttsEngine === 'browser') {
@@ -342,7 +344,7 @@ export function SettingsPage() {
               />
             </>
           )}
-          {settings.ttsEngine === 'pocket' && (
+          {(settings.ttsEngine === 'pocket' || settings.ttsEngine === 'pocket18') && (
             <>
               <SettingsItem
                 icon={<VolumeIcon className="h-5 w-5" />}
@@ -567,6 +569,7 @@ export function SettingsPage() {
               settings.ttsEngine === 'browser' ? 'Web Speech API' :
               settings.ttsEngine === 'piper' ? 'Piper VITS' :
               settings.ttsEngine === 'supertonic' ? 'Supertonic 66M' :
+              settings.ttsEngine === 'pocket18' ? 'Pocket 18M — Leo' :
               settings.ttsEngine === 'pocket' ? 'Pocket TTS — Leo' :
               settings.ttsEngine === 'sherpa' ? 'Sherpa-ONNX' :
               settings.ttsEngine === 'kitten' ? 'KittenTTS Nano 15M' :
@@ -586,6 +589,7 @@ export function SettingsPage() {
         isOpen={activeSheet === 'pocketLeo'}
         onClose={() => setActiveSheet(null)}
         onInstalledChange={setPocketVoiceInstalled}
+        engine={settings.ttsEngine === 'pocket18' ? 'pocket18' : 'pocket'}
       />
 
       <SelectionSheet
@@ -628,6 +632,10 @@ export function SettingsPage() {
           } else if (engine === 'kitten') {
             await settingsRepository.set('kittenVoice', 'expr-voice-2-m')
             setSettings((prev) => ({ ...prev, kittenVoice: 'expr-voice-2-m' }))
+          } else if (engine === 'pocket18') {
+            const id = await getPocket18VoiceId()
+            await settingsRepository.set('voiceId', id)
+            setSettings((prev) => ({ ...prev, voiceId: id }))
           } else if (engine === 'pocket') {
             // Unique cache identity for Leo. Pocket itself always uses the local Leo clone.
             await settingsRepository.set('voiceId', 'pocket:leo')
@@ -637,7 +645,7 @@ export function SettingsPage() {
           // PlaybackController currently resolves the outgoing engine's voice during a hot-swap.
           // A one-time page reload when switching to/from Pocket avoids a transient wrong cache key
           // without changing the stable playback controller used by the existing engines.
-          const switchingToOrFromPocket = engine === 'pocket' || settings.ttsEngine === 'pocket'
+          const switchingToOrFromPocket = ['pocket', 'pocket18'].includes(engine) || ['pocket', 'pocket18'].includes(settings.ttsEngine)
           if (switchingToOrFromPocket) {
             await settingsRepository.set('ttsEngine', engine)
             setSettings((prev) => ({ ...prev, ttsEngine: engine }))

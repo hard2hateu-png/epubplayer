@@ -185,7 +185,7 @@ export function LyricsView({ chunkText }: LyricsViewProps) {
     return result
   }, [chunkText])
 
-  const isPocket = ttsManager.getEngine() === 'pocket'
+  const isPocket = ['pocket', 'pocket18'].includes(ttsManager.getEngine())
   const highlightRanges = useMemo(
     () => splitIntoHighlightRanges(
       chunkText,

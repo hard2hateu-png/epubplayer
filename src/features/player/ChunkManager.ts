@@ -7,7 +7,7 @@
 
 import { hashText } from '@/services/storage'
 import { settingsRepository } from '@/services/storage/settingsRepository'
-import { splitTextIntoChunks } from '@/services/tts/textChunking'
+import { splitTextIntoChunks, splitPocket18Text } from '@/services/tts/textChunking'
 import { usePlayerStore } from './playerStore'
 
 // ============================================================================
@@ -60,24 +60,51 @@ function isIOSDevice(): boolean {
 const POCKET_IOS_MAX_CHARS = 150
 const POCKET_MAX_CHARS = 220
 
+/** Map a saved pre-cadence-changes Pocket 18M chunk to the start of the old text. */
+export function legacyPocket18Offset(text: string, index: number, configuredLimit: number): number {
+  const chunks = splitTextIntoChunks(text, Math.min(configuredLimit, isIOSDevice() ? POCKET_IOS_MAX_CHARS : POCKET_MAX_CHARS), { splitLongSentences: true })
+  let offset = 0
+  for (let i = 0; i <= Math.min(index, chunks.length - 1); i++) {
+    const start = text.indexOf(chunks[i], offset)
+    if (start >= 0) offset = start
+    if (i < index && i < chunks.length - 1) offset += chunks[i].length
+  }
+  return offset
+}
+
 // ============================================================================
 // Chunk Manager
 // ============================================================================
 
 export class ChunkManager {
-  private chunks: ChunkInfo[] = []
+  private chunks = new Map<number, ChunkInfo[]>()
+  private pendingLoads = new Map<number, { text: string; token: symbol; promise: Promise<ChunkInfo[]> }>()
   private sectionTexts: Map<number, string> = new Map()
 
   /**
    * Load text for a section and create chunks
    */
-  async loadSection(sectionIndex: number, text: string): Promise<ChunkInfo[]> {
-    // Store the raw text
-    this.sectionTexts.set(sectionIndex, text)
+  async loadSection(sectionIndex: number, text: string, signal?: AbortSignal): Promise<ChunkInfo[]> {
+    signal?.throwIfAborted()
+    const existing = this.pendingLoads.get(sectionIndex)
+    if (existing?.text === text) {
+      const chunks = await existing.promise
+      signal?.throwIfAborted()
+      return chunks
+    }
+    const token = Symbol('section-load')
+    const promise = this.buildSection(sectionIndex, text, token)
+    this.pendingLoads.set(sectionIndex, { text, token, promise })
+    try {
+      const chunks = await promise
+      signal?.throwIfAborted()
+      return chunks
+    } finally {
+      if (this.pendingLoads.get(sectionIndex)?.promise === promise) this.pendingLoads.delete(sectionIndex)
+    }
+  }
 
-    // Clear existing chunks for this section
-    this.chunks = this.chunks.filter((c) => c.sectionIndex !== sectionIndex)
-
+  private async buildSection(sectionIndex: number, text: string, token: symbol): Promise<ChunkInfo[]> {
     // Split into chunks using current settings. Pocket needs substantially
     // smaller requests on iPhone; other engines keep their existing chunk size.
     const settings = await settingsRepository.getAll()
@@ -86,9 +113,9 @@ export class ChunkManager {
     const maxChunkChars = isPocket
       ? Math.min(settings.maxChunkChars, pocketLimit)
       : settings.maxChunkChars
-    const textChunks = splitTextIntoChunks(text, maxChunkChars, {
-      splitLongSentences: isPocket,
-    })
+    const textChunks = settings.ttsEngine === 'pocket18'
+      ? splitPocket18Text(text, settings.maxChunkChars)
+      : splitTextIntoChunks(text, maxChunkChars, { splitLongSentences: isPocket })
 
     // Record where each unchanged chunk begins in the normalized section text.
     // This is UI metadata only; the text passed to TTS is byte-for-byte the same.
@@ -111,8 +138,12 @@ export class ChunkManager {
       }))
     )
 
-    // Add to our chunks array
-    this.chunks.push(...newChunks)
+    if (this.pendingLoads.get(sectionIndex)?.token !== token) {
+      throw new DOMException('Section load replaced', 'AbortError')
+    }
+    // Publish text and chunks together only after the complete load.
+    this.chunks.set(sectionIndex, newChunks)
+    this.sectionTexts.set(sectionIndex, text)
 
     console.log(`[ChunkManager] Loaded ${newChunks.length} chunks for section ${sectionIndex}`)
 
@@ -123,23 +154,21 @@ export class ChunkManager {
    * Get chunk at specific position
    */
   getChunk(position: ChunkPosition): ChunkInfo | undefined {
-    return this.chunks.find(
-      (c) => c.sectionIndex === position.sectionIndex && c.chunkIndex === position.chunkIndex
-    )
+    return this.chunks.get(position.sectionIndex)?.[position.chunkIndex]
   }
 
   /**
    * Get all chunks for a section
    */
   getSectionChunks(sectionIndex: number): ChunkInfo[] {
-    return this.chunks.filter((c) => c.sectionIndex === sectionIndex)
+    return this.chunks.get(sectionIndex)?.slice() ?? []
   }
 
   /**
    * Get chunk count for a section
    */
   getSectionChunkCount(sectionIndex: number): number {
-    return this.chunks.filter((c) => c.sectionIndex === sectionIndex).length
+    return this.chunks.get(sectionIndex)?.length ?? 0
   }
 
   /**
@@ -258,13 +287,15 @@ export class ChunkManager {
 
   /** Clear all chunks */
   clear(): void {
-    this.chunks = []
+    this.chunks.clear()
+    this.pendingLoads.clear()
     this.sectionTexts.clear()
   }
 
   /** Clear chunks for a specific section */
   clearSection(sectionIndex: number): void {
-    this.chunks = this.chunks.filter((c) => c.sectionIndex !== sectionIndex)
+    this.chunks.delete(sectionIndex)
+    this.pendingLoads.delete(sectionIndex)
     this.sectionTexts.delete(sectionIndex)
   }
 

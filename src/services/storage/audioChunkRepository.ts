@@ -6,6 +6,10 @@ import { db, type AudioChunk, audioChunkId } from './db'
 const POCKET_AUDIO_CACHE_VERSION = 'pocket-leo-v4-12s'
 
 function modelConfigCandidates(voiceId: string, modelConfig: string): string[] {
+  // Do not replay cached prompts from the earlier, clipped cadence.
+  if (voiceId.startsWith('pocket18-oct26:leo:') && !modelConfig.endsWith(':pocket18-literary-v3')) {
+    return [`${modelConfig}:pocket18-literary-v3`]
+  }
   if (voiceId === 'pocket:leo' && !modelConfig.includes(':pocket-leo-')) {
     return [modelConfig, `${modelConfig}:${POCKET_AUDIO_CACHE_VERSION}`]
   }

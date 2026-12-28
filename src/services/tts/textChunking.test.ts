@@ -57,3 +57,19 @@ describe('splitTextIntoChunks', () => {
     expect(chunks.join(' ').replace(/\s+/g, ' ').trim()).toBe(text)
   })
 })
+
+describe('Pocket 18M literary chunking', () => {
+  it('keeps a complete long sentence and its dialogue tag in a single prompt', async () => {
+    const { splitPocket18Text } = await import('./textChunking')
+    const passage = '“I was going to say something last night, but then you told me you were leaving in the morning, and I thought perhaps I had misunderstood everything we had been talking about,” she said.'
+    expect(passage.length).toBeGreaterThan(150)
+    expect(splitPocket18Text(passage)).toEqual([passage])
+  })
+  it('keeps honorifics and quoted questions together at the boundary', async () => {
+    const { splitPocket18Text } = await import('./textChunking')
+    const sentence = 'Dr. Smith paused in the doorway. “Are you really going to tell him?” she asked.'
+    const chunks = splitPocket18Text(sentence + ' ' + 'Another sentence, long enough to fill the remaining chunk, followed.', 100)
+    expect(chunks[0]).toBe(sentence)
+    expect(chunks.join(' ')).toBe(sentence + ' Another sentence, long enough to fill the remaining chunk, followed.')
+  })
+})

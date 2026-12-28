@@ -398,6 +398,9 @@ class PocketService {
   }
   async hasCustomLeoVoiceSample(): Promise<boolean> { return this.hasLeoVoiceSample() }
 
+  /** Local raw reference shared by both Pocket engines; embeddings remain model-specific. */
+  async getLeoReference(): Promise<Blob> { return this.getReference() }
+
   async installLeoVoiceSample(blob: Blob): Promise<void> {
     if (!blob?.size) throw new Error('Leo voice sample is empty')
     if (blob.size > 30 * 1024 * 1024) throw new Error('Voice sample is too large')

@@ -16,6 +16,7 @@ import { supertonicService } from './supertonicService'
 import { sherpaService } from './sherpaService'
 import { kittenService } from './kittenService'
 import { pocketService } from './pocketService'
+import { pocket18Service } from './pocket18Service'
 import type {
   TTSEngine,
   TTSEngineInfo,
@@ -75,6 +76,13 @@ const ENGINE_REGISTRY: Record<TTSEngine, TTSEngineInfo> = {
       requiresInit: true,
       slowOnCPU: false,
     },
+  },
+  pocket18: {
+    id: 'pocket18',
+    name: 'Pocket 18M — Leo',
+    description: 'October 18M local clone; smaller and faster model. Original Pocket remains available.',
+    available: true,
+    capabilities: { generatesBlobs: true, requiresInit: true, slowOnCPU: false },
   },
   piper: {
     id: 'piper',
@@ -140,6 +148,7 @@ class TTSManager {
   private isInitialized = false
   private isInitializing = false
   private initPromise: Promise<void> | null = null
+  private initEpoch = 0
 
   // Callbacks
   private onAudioCallback?: AudioCallback
@@ -212,13 +221,14 @@ class TTSManager {
     }
 
     this.isInitializing = true
-    this.initPromise = this.doInitialize()
+    this.initPromise = this.doInitialize(++this.initEpoch)
     return this.initPromise
   }
 
-  private async doInitialize(): Promise<void> {
+  private async doInitialize(epoch: number): Promise<void> {
     try {
       const engine = await settingsRepository.get('ttsEngine')
+      if (epoch !== this.initEpoch) throw new DOMException('Engine initialization cancelled', 'AbortError')
       this.currentEngine = engine
 
       log.info('Initializing engine', { engine })
@@ -258,6 +268,11 @@ class TTSManager {
           await kittenService.initialize()
           break
 
+        case 'pocket18':
+          this.wireUpService(pocket18Service, 'pocket18')
+          await pocket18Service.initialize()
+          break
+
         case 'pocket':
           this.wireUpService(pocketService, 'pocket')
           await pocketService.initialize()
@@ -268,10 +283,13 @@ class TTSManager {
           break
       }
 
+      if (epoch !== this.initEpoch) throw new DOMException('Engine initialization cancelled', 'AbortError')
       this.markReady()
     } catch (error) {
-      this.isInitializing = false
-      this.initPromise = null
+      if (epoch === this.initEpoch) {
+        this.isInitializing = false
+        this.initPromise = null
+      }
       throw error
     }
   }
@@ -285,16 +303,19 @@ class TTSManager {
     },
     engineId: TTSEngine
   ): void {
+    const epoch = this.initEpoch
+    const active = () => epoch === this.initEpoch && engineId === this.currentEngine
     service.onProgress((status, progress) => {
-      this.onProgressCallback?.(status, progress)
+      if (active()) this.onProgressCallback?.(status, progress)
     })
     service.onError((error) => {
-      this.onErrorCallback?.(error)
+      if (active()) this.onErrorCallback?.(error)
     })
     service.onReady(() => {
-      this.onReadyCallback?.()
+      if (active()) this.onReadyCallback?.()
     })
     service.onAudio((audio) => {
+      if (!active()) return
       this.onAudioCallback?.({
         blob: audio.blob,
         duration: audio.duration,
@@ -388,6 +409,9 @@ class TTSManager {
           }
         }
 
+        case 'pocket18':
+          return await pocket18Service.generateChunk(text, chunkIndex, voiceId)
+
         case 'pocket': {
           const result = await pocketService.generateChunk(text, chunkIndex)
           return {
@@ -421,6 +445,8 @@ class TTSManager {
         return sherpaService.splitIntoChunks(text)
       case 'kitten':
         return kittenService.splitIntoChunks(text)
+      case 'pocket18':
+        return pocket18Service.splitIntoChunks(text)
       case 'pocket':
         return pocketService.splitIntoChunks(text)
       default:
@@ -472,6 +498,9 @@ class TTSManager {
       case 'kitten':
         kittenService.cancelAll()
         break
+      case 'pocket18':
+        pocket18Service.cancelAll()
+        break
       case 'pocket':
         pocketService.cancelAll()
         break
@@ -479,6 +508,9 @@ class TTSManager {
   }
 
   destroy(): void {
+    this.initEpoch++
+    this.isInitializing = false
+    this.initPromise = null
     switch (this.currentEngine) {
       case 'kokoro':
         kokoroTTS.destroy()
@@ -494,6 +526,9 @@ class TTSManager {
         break
       case 'kitten':
         kittenService.destroy()
+        break
+      case 'pocket18':
+        pocket18Service.destroy()
         break
       case 'pocket':
         pocketService.destroy()

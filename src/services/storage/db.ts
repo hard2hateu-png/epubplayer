@@ -54,6 +54,8 @@ export interface PlaybackState {
   sectionIndex: number
   chunkIndex: number
   timeInChunk: number // Seconds into the current chunk
+  chunkStartOffset?: number // Optional, for remapping after chunk layout changes
+  chunkingVersion?: string
   speed: number
   voiceId: string
   modelConfig: string // e.g., "q8" or "fp32"
