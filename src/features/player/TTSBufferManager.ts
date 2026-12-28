@@ -31,7 +31,7 @@ type BufferContext = {
 
 type ChunkKey = string
 const POCKET_AUDIO_CACHE_VERSION = 'pocket-leo-v4-12s'
-const POCKET18_AUDIO_CACHE_VERSION = 'pocket18-literary-v2'
+const POCKET18_AUDIO_CACHE_VERSION = 'pocket18-literary-v3'
 
 function cacheModelConfig(ctx: BufferContext): string {
   return ctx.engine === 'pocket' ? `${ctx.modelConfig}:${POCKET_AUDIO_CACHE_VERSION}` : ctx.engine === 'pocket18' ? `${ctx.modelConfig}:${POCKET18_AUDIO_CACHE_VERSION}` : ctx.modelConfig

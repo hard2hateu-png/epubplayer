@@ -6,6 +6,7 @@ import type { GeneratedAudioResult } from './types'
 const log = createLogger('tts')
 const CACHE = 'epub-player-pocket18-private-v1'
 const EMBEDDING_PATH = '/__epubplayer/pocket18/oct26-18m-embedding'
+const REFERENCE_PROMPT_VERSION = 'pause-ended-v1'
 const VOICE_PREFIX = 'pocket18-oct26:leo:'
 const SAMPLE_RATE = 24000
 const MAX_EMBEDDING_FLOATS = 512 * 160
@@ -26,7 +27,7 @@ function validEmbedding(data: Float32Array) {
 async function readEmbedding(hash: string): Promise<Float32Array | undefined> {
   try {
     const response = await (await caches.open(CACHE)).match(embeddingUrl())
-    if (!response || response.headers.get('X-Reference-SHA256') !== hash) return
+    if (!response || response.headers.get('X-Reference-SHA256') !== hash || response.headers.get('X-Prompt-Version') !== REFERENCE_PROMPT_VERSION) return
     const data = new Float32Array(await response.arrayBuffer())
     return validEmbedding(data) ? data : undefined
   } catch { return undefined }
@@ -34,7 +35,7 @@ async function readEmbedding(hash: string): Promise<Float32Array | undefined> {
 async function saveEmbedding(hash: string, data: Float32Array) {
   if (!validEmbedding(data)) throw Error('Pocket 18M returned invalid voice data')
   try {
-    await (await caches.open(CACHE)).put(embeddingUrl(), new Response(data.slice().buffer, { headers: { 'Content-Type': 'application/octet-stream', 'X-Reference-SHA256': hash } }))
+    await (await caches.open(CACHE)).put(embeddingUrl(), new Response(data.slice().buffer, { headers: { 'Content-Type': 'application/octet-stream', 'X-Reference-SHA256': hash, 'X-Prompt-Version': REFERENCE_PROMPT_VERSION } }))
     try { await navigator.storage?.persist?.() } catch { /* optional */ }
   } catch (error) { log.warn('Could not cache Pocket 18M voice; it will be rebuilt next time', { error }) }
 }
@@ -42,7 +43,10 @@ export async function clearPocket18Embedding(): Promise<void> {
   try { await (await caches.open(CACHE)).delete(embeddingUrl()) } catch { /* optional */ }
 }
 
-/** Same local, contiguous speech-dense window used by the verified voice test. */
+/** Keep the same private speech-dense reference, but end it on a short pause.
+ * Kyutai v4's end_on_pause preparation prevents every generated passage from
+ * sounding like a continuation of a reference recording cut mid-utterance.
+ */
 export function preparePocket18Reference(channels: Float32Array[], rate: number): Float32Array {
   if (!channels.length || !rate) throw Error('Invalid voice recording')
   const length = Math.floor(Math.min(channels[0].length / rate, 42.65) * SAMPLE_RATE)
@@ -61,8 +65,38 @@ export function preparePocket18Reference(channels: Float32Array[], rate: number)
     for (let i = start; i < start + cap; i += 12) energy += mono[i] * mono[i]
     if (energy > bestEnergy) { bestEnergy = energy; best = start }
   }
-  const aligned = new Float32Array(Math.ceil(cap / 1920) * 1920)
-  aligned.set(mono.subarray(best, best + cap))
+  const window = mono.subarray(best, best + cap)
+  const codecFrame = 1920, frame = 480 // 80ms and 20ms at 24 kHz
+  const frames = Math.floor(window.length / frame)
+  const rms = new Float32Array(frames)
+  let peak = 0
+  for (let i = 0; i < frames; i++) {
+    let energy = 0
+    for (let j = 0; j < frame; j++) energy += window[i * frame + j] ** 2
+    rms[i] = Math.sqrt(energy / frame)
+    peak = Math.max(peak, rms[i])
+  }
+  if (peak <= 1e-8) throw Error('The voice recording contains no audible speech.')
+  const floor = peak * 10 ** (-35 / 20)
+  // Leave one full codec frame for silence. Prefer an actual quiet gap in the
+  // final second of the window; otherwise fade into the appended pause.
+  const maxEnd = Math.min(frames, Math.floor((12 * SAMPLE_RATE - codecFrame) / frame))
+  let endFrame = maxEnd
+  while (endFrame > 0 && rms[endFrame - 1] <= floor) endFrame--
+  if (endFrame === maxEnd) {
+    for (let k = maxEnd - 3; k >= Math.max(1, maxEnd - 50); k--) {
+      if (rms[k] <= floor && rms[k + 1] <= floor && rms[k + 2] <= floor) {
+        endFrame = k
+        break
+      }
+    }
+  }
+  if (endFrame <= 0) throw Error('The voice recording contains no audible speech.')
+  const end = endFrame * frame
+  const aligned = new Float32Array(Math.ceil((end + codecFrame) / codecFrame) * codecFrame)
+  aligned.set(window.subarray(0, end))
+  const fade = Math.min(frame, end)
+  for (let i = 0; i < fade; i++) aligned[end - fade + i] *= 1 - i / Math.max(1, fade - 1)
   return aligned
 }
 async function decodeReference(blob: Blob): Promise<Float32Array> {
